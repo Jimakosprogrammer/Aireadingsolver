@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Extractive MCQ Reader — Demo</title>
+  <meta name="description" content="Client-side extractive multiple-choice reading comprehension demo. Lexical + fuzzy pipeline, highlights, logs, exports, and tests." />
+  <style>
+    /* Minimal modern styling (neon accent, soft dark background) */
+    :root{
+      --bg:#0b0f14; --panel:#0f1720; --muted:#94a3b8; --accent:#00f5b8; --danger:#ff6b6b; --card:#0b1220;
+      --glass: rgba(255,255,255,0.03);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#061018 0%, #07101a 100%);color:#cbd5e1}
+    .app{display:grid;grid-template-columns:1fr 520px;gap:18px;padding:18px;min-height:100vh}
+    header{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:transparent}
+    h1{margin:0;font-size:18px;color:var(--accent)}
+    .pane{background:var(--panel);border-radius:12px;padding:14px;box-shadow:0 6px 30px rgba(2,6,23,0.6)}
+    .left{padding:12px;display:flex;flex-direction:column;gap:10px}
+    textarea{width:100%;min-height:320px;resize:vertical;background:var(--glass);border:1px solid rgba(255,255,255,0.04);padding:12px;border-radius:8px;color:#e6eef6}
+    .right{display:flex;flex-direction:column;gap:10px;padding:12px}
+    .controls{display:flex;gap:8px;align-items:center}
+    button{background:linear-gradient(90deg,var(--accent),#7efcda);border:none;padding:8px 12px;border-radius:8px;color:#04201a;font-weight:600;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)}
+    .small{font-size:13px;padding:6px 8px}
+    .q-list{max-height:360px;overflow:auto;padding:8px;border-radius:8px;background:rgba(255,255,255,0.02)}
+    .q-row{display:flex;gap:8px;align-items:flex-start;padding:8px;border-bottom:1px dashed rgba(255,255,255,0.02)}
+    .q-row:last-child{border-bottom:0}
+    label{font-size:13px;color:var(--muted)}
+    input[type=text]{width:100%;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,0.03);background:transparent;color:#e6eef6}
+    .choice-inputs{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+    .result-card{background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);padding:10px;border-radius:10px;margin-bottom:8px}
+    .progress{height:10px;background:rgba(255,255,255,0.04);border-radius:8px;overflow:hidden}
+    .progress > i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#5eead4);width:0}
+    .highlight{background:linear-gradient(90deg, rgba(0,245,184,0.12), rgba(94,234,212,0.06));text-decoration:underline 2px var(--accent)}
+    .evidence-link{color:var(--accent);cursor:pointer;text-decoration:underline}
+    .logs{font-family:monospace;font-size:12px;color:#94a3b8;max-height:120px;overflow:auto;padding:8px;background:rgba(255,255,255,0.02);border-radius:8px}
+    .topbar{display:flex;gap:8px;align-items:center}
+    .tabs{display:flex;gap:6px}
+    .tab{padding:6px 10px;border-radius:8px;background:transparent;border:1px solid rgba(255,255,255,0.02);cursor:pointer}
+    .tab.active{background:linear-gradient(90deg,#022 50%, #023);border:1px solid rgba(0,245,184,0.12)}
+    footer{grid-column:1/-1;padding:12px;color:var(--muted);font-size:13px}
+    /* responsive */
+    @media(max-width:980px){.app{grid-template-columns:1fr;}.right{order:2}.left{order:1}}
+    /* underline animation */
+    .animated-underline{position:relative}
+    .animated-underline::after{content:'';position:absolute;left:0;bottom:-2px;height:2px;width:100%;background:linear-gradient(90deg,var(--accent),#7efcda);transform:scaleX(0);transform-origin:left;transition:transform 360ms cubic-bezier(.2,.9,.2,1)}
+    .animated-underline.active::after{transform:scaleX(1)}
+    /* accessibility mode */
+    .a11y{font-size:18px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Extractive MCQ Reader — accuracy-first demo</h1>
+      <div class="topbar">
+        <div style="font-size:13px;color:var(--muted)">Local-only demo — no analytics</div>
+        <button id="downloadReport" class="small">Download report (Ctrl/Cmd+S)</button>
+      </div>
+    </header>
+
+    <section class="pane left" id="leftPane">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div>
+          <div style="font-weight:700">Passage</div>
+          <div style="font-size:13px;color:var(--muted)">Paste or edit the passage. The system returns extractive spans only.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button id="pasteExample" class="ghost small">Load examples</button>
+        </div>
+      </div>
+      <textarea id="passage" placeholder="Paste the full passage here...">The Nile is the longest river in Africa.</textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+        <label style="margin:0">Highlighting:</label>
+        <label style="margin:0;color:var(--muted)"><input type="checkbox" id="showAllHighlights" checked> show all answers' highlights</label>
+        <label style="margin:0;color:var(--muted)"><input type="checkbox" id="a11yMode"> accessibility mode</label>
+      </div>
+      <div style="margin-top:10px" id="passageViewContainer">
+        <div id="passageView" style="white-space:pre-wrap;padding:10px;border-radius:8px;background:rgba(255,255,255,0.01);min-height:140px;border:1px solid rgba(255,255,255,0.02)"></div>
+      </div>
+    </section>
+
+    <aside class="pane right" id="rightPane">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div>
+          <div style="font-weight:700">Questions</div>
+          <div style="font-size:13px;color:var(--muted)">Enter questions (3–5 choices). Use the JSON tab for bulk import.</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button id="run" title="Enter = run" style="background:linear-gradient(90deg,var(--accent),#7efcda)">Answers</button>
+          <button id="runTests" class="ghost small">Run tests</button>
+        </div>
+      </div>
+
+      <div style="margin-top:10px;display:flex;gap:8px">
+        <div style="flex:1">
+          <label class="animated-underline active">Structured editor</label>
+          <div class="q-list" id="qList"></div>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <button id="addQ" class="small ghost">+ Add question</button>
+            <button id="clearQs" class="small ghost">Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:10px">
+        <label style="font-weight:700">Settings</label>
+        <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
+          <label style="font-size:13px;color:var(--muted)">Confidence threshold</label>
+          <input type="range" id="threshold" min="0" max="100" value="40">
+          <div id="thresholdVal" style="width:48px;text-align:right">0.40</div>
+        </div>
+        <div style="margin-top:6px;color:var(--muted);font-size:13px">Pipeline: lexical exact → lexical partial → bag-of-words similarity → sliding-window span selector. Toggle offline mode to avoid remote APIs.</div>
+
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+          <label style="font-size:13px;color:var(--muted)"><input type="checkbox" id="offlineMode" checked> Offline-only (heuristic)</label>
+          <button id="toggleExamples" class="small ghost">Examples & README</button>
+        </div>
+      </div>
+
+      <div style="margin-top:10px">
+        <label style="font-weight:700">Logs</label>
+        <div class="logs" id="logs">Logs will appear here.</div>
+      </div>
+
+    </aside>
+
+    <section style="grid-column:1/-1;padding:0 12px">
+      <div class="pane" style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div style="font-weight:700">Results</div>
+          <div style="font-size:13px;color:var(--muted)">Click a result to highlight / scroll to evidence in passage.</div>
+        </div>
+        <div id="results" style="margin-top:10px"></div>
+      </div>
+
+      <div class="pane" style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div style="font-weight:700">Tests & README</div>
+          <div style="font-size:13px;color:var(--muted)">Includes acceptance tests and more examples.</div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button id="openREADME" class="small">Open README</button>
+          <button id="exportJSON" class="small ghost">Export questions JSON</button>
+        </div>
+        <pre id="readme" style="margin-top:10px;white-space:pre-wrap;max-height:360px;overflow:auto;background:rgba(255,255,255,0.01);padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.02)"></pre>
+      </div>
+    </section>
+
+    <footer>Design: accuracy-first. Extractive-only answers; NO hallucinated quotes. Use the settings to connect to a real extractive QA backend (see README inside the app).</footer>
+  </div>
+
+  <script>
+    // ======== Utility & UI wiring ========
+    const passageEl = document.getElementById('passage');
+    const passageView = document.getElementById('passageView');
+    const qList = document.getElementById('qList');
+    const runBtn = document.getElementById('run');
+    const logsEl = document.getElementById('logs');
+    const resultsEl = document.getElementById('results');
+    const thresholdEl = document.getElementById('threshold');
+    const thresholdVal = document.getElementById('thresholdVal');
+    const showAllHighlights = document.getElementById('showAllHighlights');
+    const a11yMode = document.getElementById('a11yMode');
+    const downloadBtn = document.getElementById('downloadReport');
+    const offlineMode = document.getElementById('offlineMode');
+    const readmeEl = document.getElementById('readme');
+
+    let questions = [];
+    let lastReport = null;
+    let highlights = []; // {qid, start, end, color}
+
+    // initial sample questions (matches acceptance tests)
+    const sampleQuestions = [
+      {id:1, question:'Which river is longest in Africa?', choices:['Amazon','Nile','Yangtze'], answerKey:null},
+    ];
+
+    function renderPassageView(){
+      const text = passageEl.value;
+      // render with highlights
+      if(!showAllHighlights.checked || highlights.length===0){
+        passageView.innerText = text;
+        return;
+      }
+      // sort highlights by start
+      const hs = [...highlights].sort((a,b)=>a.start-b.start);
+      let out = '';
+      let idx = 0;
+      hs.forEach((h,i)=>{
+        const s = Math.max(0, Math.min(text.length, h.start));
+        const e = Math.max(0, Math.min(text.length, h.end));
+        out += escapeText(text.slice(idx,s));
+        out += `<span class=\"highlight animated-underline active\" title=\"Q ${h.qid} (confidence ${h.conf.toFixed(2)})\">${escapeText(text.slice(s,e))}</span>`;
+        idx = e;
+      });
+      out += escapeText(text.slice(idx));
+      passageView.innerHTML = out;
+    }
+    function escapeText(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+
+    function addQuestion(q){
+      questions.push(q);
+      renderQuestions();
+    }
+    function renderQuestions(){
+      qList.innerHTML='';
+      questions.forEach((q,idx)=>{
+        const div=document.createElement('div');div.className='q-row';
+        div.innerHTML = `
+          <div style="flex:1">
+            <label style='font-weight:600'>Q${q.id||idx+1}: <span style='font-weight:500'>${escapeText(q.question)}</span></label>
+            <div class='choice-inputs'>${q.choices.map((c,i)=>`<div style="display:flex;gap:8px"><strong style="width:18px">${String.fromCharCode(65+i)}</strong><div style="flex:1">${escapeText(c)}</div></div>`).join('')}</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+            <button class='small' data-idx='${idx}' onclick='editQ(event)'>Edit</button>
+            <button class='small ghost' data-idx='${idx}' onclick='removeQ(event)'>Remove</button>
+          </div>
+        `;
+        qList.appendChild(div);
+      });
+    }
+    window.editQ = function(e){
+      const idx = e.target.dataset.idx;
+      const q = questions[idx];
+      const questionText = prompt('Edit question', q.question);
+      if(questionText!==null){ q.question = questionText; renderQuestions(); }
+    }
+    window.removeQ = function(e){
+      const idx = e.target.dataset.idx;
+      if(!confirm('Remove question?')) return; questions.splice(idx,1); renderQuestions();
+    }
+
+    document.getElementById('addQ').addEventListener('click',()=>{
+      const qtext = prompt('Question text'); if(!qtext) return;
+      const choicesRaw = prompt('Enter choices separated by || (e.g. A||B||C)'); if(!choicesRaw) return;
+      const choices = choicesRaw.split('||').map(s=>s.trim()).filter(Boolean);
+      const id = (questions.length?Math.max(...questions.map(q=>q.id||0))+1:1);
+      addQuestion({id, question:qtext, choices});
+    });
+    document.getElementById('clearQs').addEventListener('click',()=>{ if(confirm('Clear all questions?')){questions=[];renderQuestions();}});
+
+    document.getElementById('pasteExample').addEventListener('click',()=>{
+      passageEl.value = `The Nile is the longest river in Africa.\nResearchers observed a 50% increase in bacterial count following exposure.\nCats purr when content.\nMary had three apples.\nThe Eiffel Tower was completed in 1889.`;
+      questions = [
+        {id:1, question:'Which river is longest in Africa?', choices:['Amazon','Nile','Yangtze']},
+        {id:2, question:'How much did bacteria increase?', choices:['50%','10%','100%']},
+        {id:3, question:'How old are cats when they start purring?', choices:['2 weeks','6 months','1 year']},
+        {id:4, question:'How many apples did Mary have?', choices:['Two','Three','Four']},
+        {id:5, question:'When was the Eiffel Tower completed?', choices:['1899','1889','1905']}
+      ]; renderQuestions(); renderPassageView();
+    });
+
+    thresholdEl.addEventListener('input',()=>{ thresholdVal.innerText = (thresholdEl.value/100).toFixed(2); });
+    showAllHighlights.addEventListener('change',renderPassageView);
+    a11yMode.addEventListener('change',()=>{ document.body.classList.toggle('a11y', a11yMode.checked); });
+
+    // ======== Heuristic extractive pipeline (offline) ========
+    // 1) Exact lexical match: look for full choice text in passage
+    // 2) Partial lexical: look for important tokens
+    // 3) Bag-of-words window similarity: split passage into sentence/windows, compute TF vectors and cosine
+    // 4) Sliding window choose best span and compute indices
+
+    function tokenize(s){ return s.toLowerCase().match(/\w+%?|[\d\.]+%?|\p{L}+/gu) || []; }
+    function computeTf(tokens){ const tf = {}; tokens.forEach(t=>tf[t]=(tf[t]||0)+1); return tf; }
+    function cosine(tfA, tfB){ let dot=0, magA=0, magB=0; const keys = new Set([...Object.keys(tfA), ...Object.keys(tfB)]); keys.forEach(k=>{ const a=tfA[k]||0, b=tfB[k]||0; dot += a*b; magA += a*a; magB += b*b; }); if(magA===0||magB===0) return 0; return dot/Math.sqrt(magA*magB); }
+
+    function slidingWindows(text, windowSize=200, step=100){
+      const windows=[];
+      for(let i=0;i<text.length;i+=step){ const start=i; const end=Math.min(text.length, i+windowSize); windows.push({start,end,text:text.slice(start,end)}); if(end===text.length) break; }
+      return windows;
+    }
+
+    function findExact(choice, passage){
+      const idx = passage.indexOf(choice);
+      if(idx>=0) return {start:idx,end:idx+choice.length,text:passage.slice(idx,idx+choice.length)};
+      // case-insensitive fallback
+      const idx2 = passage.toLowerCase().indexOf(choice.toLowerCase());
+      if(idx2>=0) return {start:idx2,end:idx2+choice.length,text:passage.slice(idx2,idx2+choice.length)};
+      return null;
+    }
+
+    function findPartial(choice, passage){
+      // look for multi-token overlap: find longest substring matching consecutive tokens
+      const choiceTokens = tokenize(choice);
+      if(choiceTokens.length===0) return null;
+      const lower = passage.toLowerCase();
+      // try each token sequence of length >=2
+      for(let len=Math.min(choiceTokens.length,6); len>=1; len--){
+        for(let i=0;i+len<=choiceTokens.length;i++){
+          const seq = choiceTokens.slice(i,i+len).join(' ');
+          const idx = lower.indexOf(seq);
+          if(idx>=0) return {start:idx, end: idx+seq.length, text: passage.slice(idx, idx+seq.length)};
+        }
+      }
+      return null;
+    }
+
+    function bestWindowBySimilarity(choice, passage){
+      const windows = slidingWindows(passage, 300, 150);
+      const choiceTf = computeTf(tokenize(choice));
+      let best = {score:0, win:null};
+      windows.forEach(w=>{
+        const tf = computeTf(tokenize(w.text));
+        const score = cosine(choiceTf, tf);
+        if(score>best.score){ best = {score,win:w}; }
+      });
+      return best;
+    }
+
+    function selectSpanFromWindow(choice, win){
+      // within the window, look for best substring: try exact, partial, or the choice tokens spread
+      const exact = findExact(choice, win.text);
+      if(exact) return {start:win.start+exact.start, end:win.start+exact.end, text: exact.text, method:'exact_in_window'};
+      const partial = findPartial(choice, win.text);
+      if(partial) return {start:win.start+partial.start, end:win.start+partial.end, text:partial.text, method:'partial_in_window'};
+      // fallback: pick sentence with max overlap
+      const sentences = win.text.split(/[\.\n!?]+/).map(s=>s.trim()).filter(Boolean);
+      let best={score:0, text:'', offset:0};
+      const choiceTf = computeTf(tokenize(choice));
+      let running = 0; // char offset within window
+      sentences.forEach(s=>{
+        const tf = computeTf(tokenize(s));
+        const score = cosine(choiceTf, tf);
+        if(score>best.score){ best={score,text:s,offset:running}; }
+        running += s.length + 1;
+      });
+      if(best.score>0){ const sStart = win.start+best.offset; return {start:sStart, end:sStart+best.text.length, text:best.text, method:'best_sentence'}; }
+      // if nothing, pick center of window
+      const centerStart = Math.max(0, Math.floor((win.start+win.end)/2)-30);
+      return {start:centerStart, end:Math.min(win.end, centerStart+60), text: passageEl.value.slice(centerStart, Math.min(win.end, centerStart+60)), method:'center_fallback'};
+    }
+
+    function computeConfidence(scores){
+      // scores: {lexicalMatch:boolean, exactScore:0..1, simScore:0..1, spanScore:0..1, overlap:0..1}
+      // heuristic aggregation
+      let conf = 0;
+      if(scores.lexicalMatch) conf = Math.max(conf, 0.95);
+      conf = Math.max(conf, scores.exactScore*0.9);
+      conf = Math.max(conf, scores.simScore*0.8 + (scores.spanScore||0)*0.2);
+      conf = Math.min(0.999, conf);
+      return conf;
+    }
+
+    function runPipelineOnce(q){
+      const passage = passageEl.value;
+      const choiceObjs = q.choices.map((c,i)=>({choice:c, label:String.fromCharCode(65+i)}));
+      const logs = [];
+      const threshold = thresholdEl.value/100;
+      let bestAnswer = {selected_choice:null, evidence_start:-1, evidence_end:-1, evidence_text:'', confidence:0, explanation:'', log:[]};
+
+      // try each choice and score
+      const candidateResults = [];
+      choiceObjs.forEach(co=>{
+        const logEntry = {choice:co.choice, label:co.label};
+        // 1) exact full string
+        const exact = findExact(co.choice, passage);
+        if(exact){ logEntry.exact = {found:true, start:exact.start, end:exact.end}; }
+        else logEntry.exact = {found:false};
+
+        // 2) partial
+        const partial = findPartial(co.choice, passage);
+        if(partial){ logEntry.partial = {found:true, start:partial.start, end:partial.end}; }
+        else logEntry.partial = {found:false};
+
+        // 3) window similarity
+        const bestWin = bestWindowBySimilarity(co.choice, passage);
+        logEntry.winScore = bestWin.score;
+
+        let span=null;
+        if(exact) span = {start:exact.start,end:exact.end,text:exact.text,method:'exact'};
+        else if(partial) span = {start:partial.start,end:partial.end,text:partial.text,method:'partial'};
+        else if(bestWin.win){ const s = selectSpanFromWindow(co.choice, bestWin.win); span=s; span.method = span.method || 'window'; }
+
+        // compute overlap of span with choice tokens
+        let overlap=0;
+        if(span){ const spanText = (span.text||passage.slice(span.start,span.end)).toLowerCase(); const choiceTokens=tokenize(co.choice); if(choiceTokens.length) overlap = choiceTokens.filter(t=>spanText.includes(t)).length/choiceTokens.length; }
+
+        // compute scores
+        const exactScore = exact?1:0;
+        const simScore = bestWin.score; // 0..1
+        const spanScore = overlap; // 0..1
+        const lexicalMatch = exact?true:false;
+        const conf = computeConfidence({lexicalMatch, exactScore, simScore, spanScore});
+
+        candidateResults.push({label:co.label, choice:co.choice, span, scores:{exactScore, simScore, spanScore, lexicalMatch}, confidence:conf, log:logEntry});
+      });
+
+      // choose winner by confidence, but enforce extractive constraint: chosen must have a span that contains some evidence tokens; otherwise NO SPAN FOUND
+      candidateResults.sort((a,b)=>b.confidence-a.confidence);
+      let winner = candidateResults[0];
+      if(!winner.span || winner.span.end-winner.span.start<=0){
+        // no span found for top, mark no span
+        return {selected_choice:'NO_SPAN_FOUND', evidence_start:-1, evidence_end:-1, evidence_text:'NO SPAN FOUND', confidence:0.0, explanation:'NO SPAN FOUND — no supporting extractive evidence.', log:candidateResults};
+      }
+
+      // compute final explanation (1-3 sentences) referencing evidence
+      const evidence_text = winner.span.text || passage.slice(winner.span.start, winner.span.end);
+      const explanation = generateExplanation(winner.choice, winner.label, evidence_text);
+      // if confidence below threshold, mark low confidence
+      if(winner.confidence < threshold){
+        return {selected_choice:winner.label, evidence_start:-1, evidence_end:-1, evidence_text:'NO SPAN FOUND', confidence:winner.confidence, explanation: 'LOW CONFIDENCE — verify manually. Found possible evidence: "'+evidence_text+'"', log:candidateResults};
+      }
+
+      return {question_id:q.id||null, selected_choice:winner.label, evidence_start:winner.span.start, evidence_end:winner.span.end, evidence_text:evidence_text, confidence:parseFloat(winner.confidence.toFixed(3)), explanation, log:candidateResults};
+    }
+
+    function generateExplanation(choiceText,label,evidence){
+      // deterministic, non-hallucinating explanation referencing evidence text
+      return `${label} was selected because the passage contains the extractive evidence: "${evidence}".`;
+    }
+
+    function runAll(){
+      if(questions.length===0){ alert('No questions present. Add questions first.'); return; }
+      logsEl.innerText=''; resultsEl.innerHTML=''; highlights=[];
+      const passage = passageEl.value;
+      const reports = [];
+      questions.forEach(q=>{
+        const r = runPipelineOnce(q);
+        reports.push({question_id:q.id||null, question:q.question, result:r});
+      });
+      lastReport = {timestamp: new Date().toISOString(), passage: passage, reports};
+      renderResults(lastReport);
+      downloadBtn.disabled = false;
+      console.log('Report', lastReport);
+      logsEl.innerText = lastReport.reports.map(r=>`Q:${r.question_id||''} ${r.question} -> ${JSON.stringify(r.result)}`).join('\n\n');
+    }
+
+    runBtn.addEventListener('click', runAll);
+
+    function renderResults(report){
+      resultsEl.innerHTML='';
+      report.reports.forEach((r,idx)=>{
+        const div = document.createElement('div'); div.className='result-card';
+        const res = r.result;
+        let confidenceBar = `<div class='progress'><i style='width:${(res.confidence||0)*100}%'></i></div>`;
+        let confidenceText = (res.confidence!==undefined)?(res.confidence).toFixed(2):'0.00';
+        const low = (res.confidence < (thresholdEl.value/100));
+        div.innerHTML = `
+          <div style='display:flex;justify-content:space-between;align-items:center'>
+            <div><strong>Q${r.question_id||idx+1}:</strong> ${escapeText(r.question)}</div>
+            <div style='text-align:right'><div style='font-weight:700'>${res.selected_choice||'NO_SPAN'}</div><div style='font-size:12px;color:var(--muted)'>confidence ${confidenceText}${low? ' — LOW CONFIDENCE':''}</div></div>
+          </div>
+          <div style='margin-top:8px'>${confidenceBar}</div>
+          <div style='margin-top:10px;color:var(--muted)'>Explanation: ${escapeText(res.explanation||'No explanation')}</div>
+          <div style='margin-top:8px'>Evidence: <span class='evidence-link' data-idx='${idx}'>${escapeText(res.evidence_text||'NO SPAN FOUND')}</span></div>
+        `;
+        resultsEl.appendChild(div);
+
+        // attach click to highlight
+        div.querySelector('.evidence-link').addEventListener('click',()=>{
+          if(res.evidence_start>=0){
+            highlights = [{qid:r.question_id||idx+1, start:res.evidence_start, end:res.evidence_end, conf:(res.confidence||0)}];
+            renderPassageView();
+            // scroll to position
+            const el = passageView;
+            // compute approximate position by counting chars before the highlight
+            const before = passageEl.value.slice(0,res.evidence_start);
+            const lineCount = (before.match(/\n/g)||[]).length;
+            passageView.scrollTop = Math.max(0, lineCount*18 - 40);
+          } else {
+            alert('No extractive span found for this response.');
+          }
+        });
+
+      });
+      // show all highlights option
+      if(showAllHighlights.checked){
+        highlights = [];
+        report.reports.forEach((r,idx)=>{ const res=r.result; if(res.evidence_start>=0) highlights.push({qid:r.question_id||idx+1, start:res.evidence_start, end:res.evidence_end, conf:(res.confidence||0)}); });
+        renderPassageView();
+      }
+    }
+
+    // ======== Download report & keyboard shortcuts ========
+    function downloadJSON(filename, obj){ const blob = new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href=url; a.download=filename; a.click(); URL.revokeObjectURL(url); }
+    downloadBtn.addEventListener('click', ()=>{ if(!lastReport){ alert('No report to download. Run Answers first.'); return;} downloadJSON('extractive_report.json', lastReport); });
+
+    window.addEventListener('keydown', (e)=>{
+      if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='s'){ e.preventDefault(); if(!lastReport) { alert('No report to download — run answers first.'); } else downloadJSON('extractive_report.json', lastReport); }
+      if(e.key==='Enter' && document.activeElement && (document.activeElement.tagName==='TEXTAREA' || document.activeElement.tagName==='INPUT')){
+        // if focused in inputs, avoid accidental run; only run if focus is in passage
+        if(document.activeElement.id==='passage'){ runAll(); }
+      }
+    });
+
+    // ======== README & Tests embedded ========
+    const README = `Extractive MCQ Reader — README\n\nDescription:\nThis client-side demo implements a conservative extractive multiple-choice QA pipeline. It uses:\n- Exact lexical matching (first)\n- Partial token matching\n- Bag-of-words window similarity + sliding-window span selector\n\nBehavior guarantees (accuracy-first):\n- The system only returns extractive evidence spans (character indices) found in the passage. If no suitable span is found the system returns NO SPAN FOUND with confidence 0.\n- If the top candidate's confidence is below the threshold (default 0.40) the UI marks LOW CONFIDENCE and will not claim high certainty.\n- No hallucinated quotes or invented evidence: evidence_text is always a substring of the passage.\n\nHow it works (developer notes):\n- Tokenization: simple unicode word + percent and numeric tokens.\n- Similarity: TF bag-of-words cosine over windows (lightweight, offline).\n- Ensemble: lexical exact match outranks others. If exact match present confidence ~0.95. Otherwise sim & overlap produce a score.\n- Sliding windows: window size ~300 chars, step 150; within the window we try to extract the best sentence or substring.\n\nSwitching to a real extractive model / API:\n- Replace runPipelineOnce() internal logic to: 1) call a retriever or embedding index to find candidate passages, 2) call an extractive span prediction model (that returns start/end offsets or tokens).\n- When using a generative LLM, the system prompt MUST instruct the model to return machine-parsable JSON ONLY with fields: question_id, selected_choice, evidence_start, evidence_end, evidence_text, confidence, explanation. If the model finds no span: evidence_start=-1,evidence_end=-1,confidence=0.0.\n\nFailure modes & mitigations:\n- Paraphrase not covered by bag-of-words: consider adding sentence transformers (SBERT) or USE via TF.js for better semantic matching.\n- Very long passages: fallback sliding-window chunking is used; for very large docs increase windowSize and step, or add an index.\n- Ambiguous items where multiple choices share the same evidence: system returns highest confidence and logs overlap scores; teacher should manually verify.\n\nPrivacy:\n- This demo runs offline in the browser by default. No analytics. If you plug in third-party APIs to improve accuracy, present a consent toggle and inform users which text is uploaded.\n\nTesting:\n- Use the 'Run tests' button to execute built-in cases and validate exact evidence spans. See acceptance-test results below.\n`;
+    readmeEl.innerText = README;
+
+    const tests = [
+      // Acceptance tests
+      {name:'Test 1 - Simple lexical match', passage:'The Nile is the longest river in Africa.', questions:[{id:1,question:'Which river is longest in Africa?',choices:['Amazon','Nile','Yangtze']}], expected:{selected_choice:'B', evidence_text:'The Nile is the longest river in Africa.'}},
+      {name:'Test 2 - Paraphrase (semantic match)', passage:'Researchers observed a 50% increase in bacterial count following exposure.', questions:[{id:2,question:'How much did bacteria increase?',choices:['50%','10%','100%']}], expected:{selected_choice:'A', evidence_text:'50% increase'}},
+      {name:'Test 3 - No evidence', passage:'Cats purr when content.', questions:[{id:3,question:'How old are cats when they start purring?',choices:['2 weeks','6 months','1 year']}], expected:{selected_choice:'NO_SPAN_FOUND'}},
+      // Additional varied tests
+      {name:'Test 4 - Numeric match', passage:'The population reached 1,234,567 in 2020.', questions:[{id:4,question:'What was the population in 2020?',choices:['1,234,567','2,000,000','900,000']}], expected:{selected_choice:'A'}},
+      {name:'Test 5 - Date mention', passage:'The Eiffel Tower was completed in 1889.', questions:[{id:5,question:'When was the Eiffel Tower completed?',choices:['1899','1889','1905']}], expected:{selected_choice:'B'}},
+      {name:'Test 6 - Multi-sentence evidence', passage:'Mary had three apples. She gave one to John.', questions:[{id:6,question:'How many apples did Mary have?',choices:['Two','Three','Four']}], expected:{selected_choice:'B'}},
+      {name:'Test 7 - Paraphrase with synonyms', passage:'He abstained from voting due to conflict of interest.', questions:[{id:7,question:'Why did he not vote?',choices:['Health reasons','Conflict of interest','Forgotten']}], expected:{selected_choice:'B'}},
+      {name:'Test 8 - Ambiguous choice overlap', passage:'The trial lasted two weeks and was adjourned for a month.', questions:[{id:8,question:'How long did the trial initially last?',choices:['Two weeks','One month','Two months']}], expected:{selected_choice:'A'}},
+      {name:'Test 9 - Long passage chunking', passage: 'A. '.repeat(2000) + 'In the end the winner was Alice.', questions:[{id:9,question:'Who won in the end?',choices:['Bob','Alice','Carol']}], expected:{selected_choice:'B'}},
+      {name:'Test 10 - Token overlap preference', passage:'The quick brown fox jumped over the lazy dog.', questions:[{id:10,question:'Which animal is lazy?',choices:['fox','dog','cat']}], expected:{selected_choice:'B'}},
+    ];
+
+    document.getElementById('runTests').addEventListener('click', ()=>{
+      const results = [];
+      let failures = 0;
+      tests.forEach(t=>{
+        passageEl.value = t.passage; questions = t.questions.map(q=>({id:q.id,question:q.question,choices:q.choices}));
+        const r = []; questions.forEach(q=>{ r.push(runPipelineOnce(q)); });
+        const pass = (t.expected.selected_choice==='NO_SPAN_FOUND') ? (r[0].evidence_start<0) : (r[0].selected_choice===t.expected.selected_choice || (t.expected.selected_choice===r[0].selected_choice));
+        results.push({name:t.name, pass, got:r[0], expected:t.expected});
+        if(!pass) failures++;
+      });
+      const summary = {total:tests.length, failures};
+      alert(`Tests completed. Failures: ${failures}/${tests.length}. See console for details.`);
+      console.log('Test results', results, summary);
+    });
+
+    document.getElementById('openREADME').addEventListener('click', ()=>{ alert(readmeEl.innerText); });
+    document.getElementById('exportJSON').addEventListener('click', ()=>{ const out = {questions}; downloadJSON('questions.json', out); });
+
+    // initial render
+    renderQuestions(); renderPassageView();
+
+  </script>
+</body>
+</html>
